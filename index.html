@@ -12,6 +12,7 @@
         .control-row { margin-bottom: 10px; }
         label { display: inline-block; width: 180px; font-weight: bold; }
         input, button { padding: 8px; background: #333; color: white; border: 1px solid #555; border-radius: 4px; }
+        input[type="text"] { width: 340px; }
         button { background: #a00; cursor: pointer; font-weight: bold; width: 100%; margin-top: 10px; }
         button:hover { background: #c00; }
         #canvas-container { border: 4px solid #333; background: #000; display: inline-block; position: relative; }
@@ -20,13 +21,14 @@
         #fullscreen-btn:hover { background: #666; opacity: 1.0; }
         #output-terminal { width: 1920px; height: 120px; margin: 10px auto; background: #000; color: #0f0; font-family: monospace; font-size: 11px; padding: 8px; overflow-y: scroll; white-space: pre-wrap; text-align: left; max-width: 100vw; box-sizing: border-box; }
     </style>
+<base target="_blank">
 </head>
 <body>
 
     <div class="logo-container">
         <img src="logo.png" class="logo-img">
     </div>
-    
+
     <div class="controls">
         <div class="control-row">
             <label>Select IWAD *</label>
@@ -44,10 +46,14 @@
             <label>SoundFont (optional)</label>
             <input type="file" id="sf2-file" accept=".sf2">
         </div>
+        <div class="control-row">
+            <label>Extra Args (optional)</label>
+            <input type="text" id="extra-args" placeholder="-nomonsters -shorttics -tas 30" spellcheck="false">
+        </div>
         <button id="launch-btn" onclick="processAndLaunch()">Launch Game</button>
     </div>
     <br>
-    
+
     <div id="canvas-container">
         <canvas id="canvas" oncontextmenu="event.preventDefault()"></canvas>
         <button id="fullscreen-btn" onclick="toggleFullscreen()">Fullscreen</button>
@@ -56,16 +62,44 @@
     <div id="output-terminal">--- Console ---&#10;</div>
 
     <script type="text/javascript">
+        // ------------------------------------------------------------------
+        // audio: force 44.1kHz and keep track of every context emscripten/SDL
+        // creates so we can resume them after user gestures (autoplay policy)
+        // ------------------------------------------------------------------
         window.AudioContext = window.AudioContext || window.webkitAudioContext;
         const _OrigAudioContext = window.AudioContext;
+        var trackedCtxs = [];
+
+        function tryResumeAudio() {
+            trackedCtxs.forEach(function(c) {
+                if (c && c.state === 'suspended') {
+                    c.resume().catch(function() {});
+                }
+            });
+        }
+
         function PatchedAudioContext(options) {
-            return new _OrigAudioContext(Object.assign({}, options, { sampleRate: 44100 }));
+            var ctx = new _OrigAudioContext(Object.assign({}, options, { sampleRate: 44100 }));
+            trackedCtxs.push(ctx);
+            return ctx;
         }
         PatchedAudioContext.prototype = _OrigAudioContext.prototype;
         window.AudioContext = PatchedAudioContext;
-        
+
+        // resume any suspended context on the first real user interaction
+        ['click', 'keydown', 'mousedown', 'touchstart'].forEach(function(evt) {
+            document.addEventListener(evt, tryResumeAudio, true);
+        });
+
         var terminal = document.getElementById('output-terminal');
-        
+        function log(msg) {
+            terminal.textContent += msg + "\n";
+            terminal.scrollTop = terminal.scrollHeight;
+        }
+
+        var gameStarted = false;
+        var lastRealEscDown = 0;
+
         var iwadBuffer = null;
         var iwadName = "";
         var pwadBuffer = null;
@@ -76,41 +110,90 @@
 
         var Module = {
             preRun: [function() {
-                terminal.textContent += "[web] file system ready. mounting files...\n";
+                gameStarted = true;
+                log("[web] file system ready. mounting files...");
                 FS.createPreloadedFile('/', 'dsda-doom.wad', './dsda-doom.bin', true, false);
-                
+
                 if (iwadBuffer) {
                     FS.writeFile('/' + iwadName, iwadBuffer);
-                    terminal.textContent += "[web] Successfully mounted IWAD: " + iwadName + "\n";
+                    log("[web] Successfully mounted IWAD: " + iwadName);
                 }
-                
+
                 if (pwadBuffer) {
                     FS.writeFile('/' + pwadName, pwadBuffer);
-                    terminal.textContent += "[web] Successfully mounted PWAD: " + pwadName + "\n";
+                    log("[web] Successfully mounted PWAD: " + pwadName);
                 }
 
                 if (sf2Buffer) {
                     FS.writeFile('/' + sf2Name, sf2Buffer);
-                    terminal.textContent += "[web] SoundFont mounted successfully to: /" + sf2Name + "\n";
+                    log("[web] SoundFont mounted successfully to: /" + sf2Name);
                 }
 
                 if (cfgBuffer) {
                     FS.mkdirTree('/home/web_user/.dsda-doom');
                     FS.writeFile('/home/web_user/.dsda-doom/dsda-doom.cfg', cfgBuffer);
-                    terminal.textContent += "[web] dsda-doom.cfg configuration mapped into verified home layout.\n";
+                    log("[web] dsda-doom.cfg configuration mapped into verified home layout.");
                 }
             }],
             postRun: [],
             canvas: (function() {
                 var canvas = document.getElementById('canvas');
                 canvas.addEventListener("click", function() {
-                    if(canvas.requestPointerLock) canvas.requestPointerLock();
+                    tryResumeAudio(); // user gesture: unlock audio
+                    if (canvas.requestPointerLock) canvas.requestPointerLock();
                 });
                 return canvas;
             })(),
-            print: function(text) { terminal.textContent += text + "\n"; terminal.scrollTop = terminal.scrollHeight; },
-            printErr: function(text) { terminal.textContent += "[err] " + text + "\n"; terminal.scrollTop = terminal.scrollHeight; }
+            print: function(text) { log(text); },
+            printErr: function(text) { log("[err] " + text); }
         };
+
+        // ------------------------------------------------------------------
+        // escape-key fix:
+        // while the pointer is locked, the browser swallows the Esc keydown
+        // (it uses it to release pointer lock), so the game never sees it and
+        // you need a second press to open the menu. we listen for the lock
+        // being released and forward a synthetic Esc to the game in that
+        // case - one press now does both, like the desktop version.
+        // ------------------------------------------------------------------
+        document.addEventListener('keydown', function(e) {
+            if (e.isTrusted && e.keyCode === 27) {
+                lastRealEscDown = performance.now();
+            }
+        }, true);
+
+        document.addEventListener('pointerlockchange', function() {
+            if (!gameStarted) return;
+            if (document.pointerLockElement) return; // we just LOCKED, nothing to do
+
+            // if the real Esc keydown reached us, the game already saw it
+            if (performance.now() - lastRealEscDown < 200) return;
+
+            var canvas = document.getElementById('canvas');
+            function fireSyntheticEsc(type) {
+                canvas.dispatchEvent(new KeyboardEvent(type, {
+                    key: 'Escape',
+                    code: 'Escape',
+                    keyCode: 27,
+                    which: 27,
+                    bubbles: true,
+                    cancelable: true
+                }));
+            }
+            fireSyntheticEsc('keydown');
+            setTimeout(function() { fireSyntheticEsc('keyup'); }, 40);
+            log("[web] pointer released -> forwarded Escape press to game");
+        });
+
+        // log audio context state changes so sound problems are visible
+        setInterval(function() {
+            trackedCtxs.forEach(function(c, i) {
+                if (c && c.__lastState !== c.state) {
+                    c.__lastState = c.state;
+                    log("[web] audio context " + i + " state: " + c.state);
+                }
+            });
+        }, 500);
 
         var readLocalFile = function(elementId, isText, callback) {
             var input = document.getElementById(elementId);
@@ -134,15 +217,37 @@
             }
         };
 
+        // split the args box on whitespace, honour quotes, and strip a
+        // pasted program name like "dsda-doom.exe" if the user included one
+        function tokenizeArgs(str) {
+            var tokens = [];
+            var re = /"([^"]*)"|'([^']*)'|(\S+)/g;
+            var m;
+            while ((m = re.exec(str)) !== null) {
+                tokens.push(m[1] !== undefined ? m[1] : (m[2] !== undefined ? m[2] : m[3]));
+            }
+            while (tokens.length && /^dsda-doom(\.(exe|wasm|js|bin))?$/i.test(tokens[0])) {
+                tokens.shift();
+            }
+            return tokens;
+        }
+
         function processAndLaunch() {
+            if (window.__dsdaLoaded) {
+                log("[web] game already launched - reload the page to run again");
+                return;
+            }
+
             var iwadInput = document.getElementById('iwad-file');
-            if(iwadInput.files.length === 0) {
+            if (iwadInput.files.length === 0) {
                 alert("Please select an IWAD from your computer first.");
                 return;
             }
 
+            window.__dsdaLoaded = true;
             document.getElementById('launch-btn').disabled = true;
-            terminal.textContent += "[web] Reading local files into browser memory...\n";
+            tryResumeAudio();
+            log("[web] Reading local files into browser memory...");
 
             readLocalFile('iwad-file', false, function(iBuf, iName) {
                 iwadBuffer = iBuf;
@@ -169,7 +274,11 @@
                                     configLines[i] = 'aspect_ratio_correction         1';
                                     hasAspect = true;
                                 } else if (line.startsWith('snd_midiplayer')) {
-                                    configLines[i] = 'snd_midiplayer                  "fluidsynth"';
+                                    // only force fluidsynth when we actually have a soundfont;
+                                    // otherwise music would be guaranteed silence
+                                    if (sf2Name) {
+                                        configLines[i] = 'snd_midiplayer                  "fluidsynth"';
+                                    }
                                     hasMidi = true;
                                 } else if (line.startsWith('snd_soundfont')) {
                                     configLines[i] = sf2Name ? 'snd_soundfont                   "/' + sf2Name + '"' : 'snd_soundfont                   ""';
@@ -178,18 +287,22 @@
                             }
 
                             if (!hasAspect) configLines.push('aspect_ratio_correction         1');
-                            if (!hasMidi) configLines.push('snd_midiplayer                  "fluidsynth"');
+                            if (!hasMidi && sf2Name) configLines.push('snd_midiplayer                  "fluidsynth"');
                             if (!hasSF && sf2Name) configLines.push('snd_soundfont                   "/' + sf2Name + '"');
 
                             cfgBuffer = new TextEncoder().encode(configLines.join('\n'));
 
-                            var launchArgs = ["-iwad", iwadName, "-width", "1920", "-height", "1080", "-window"];
+                            // user args go FIRST so they can override the defaults
+                            // (doom's parameter checks use the first match)
+                            var launchArgs = tokenizeArgs(document.getElementById('extra-args').value || '');
+                            launchArgs = launchArgs.concat(["-iwad", iwadName, "-width", "1920", "-height", "1080", "-window"]);
                             if (pwadName) {
                                 launchArgs.push("-file", pwadName);
                             }
                             Module.arguments = launchArgs;
 
-                            terminal.textContent += "[web] Downloading engine binaries and core assets\n";
+                            log("[web] launch args: " + launchArgs.join(' '));
+                            log("[web] Downloading engine binaries and core assets");
 
                             var script = document.createElement('script');
                             script.src = "dsda-doom.js";
