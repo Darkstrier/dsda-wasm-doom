@@ -62,43 +62,112 @@
     <div id="output-terminal">--- Console ---&#10;</div>
 
     <script type="text/javascript">
-        // ------------------------------------------------------------------
-        // audio: force 44.1kHz and keep track of every context emscripten/SDL
-        // creates so we can resume them after user gestures (autoplay policy)
-        // ------------------------------------------------------------------
         window.AudioContext = window.AudioContext || window.webkitAudioContext;
         const _OrigAudioContext = window.AudioContext;
-        var trackedCtxs = [];
-
-        function tryResumeAudio() {
-            trackedCtxs.forEach(function(c) {
-                if (c && c.state === 'suspended') {
-                    c.resume().catch(function() {});
-                }
-            });
-        }
-
         function PatchedAudioContext(options) {
-            var ctx = new _OrigAudioContext(Object.assign({}, options, { sampleRate: 44100 }));
-            trackedCtxs.push(ctx);
-            return ctx;
+            return new _OrigAudioContext(Object.assign({}, options, { sampleRate: 44100 }));
         }
         PatchedAudioContext.prototype = _OrigAudioContext.prototype;
         window.AudioContext = PatchedAudioContext;
 
-        // resume any suspended context on the first real user interaction
-        ['click', 'keydown', 'mousedown', 'touchstart'].forEach(function(evt) {
-            document.addEventListener(evt, tryResumeAudio, true);
-        });
-
         var terminal = document.getElementById('output-terminal');
-        function log(msg) {
-            terminal.textContent += msg + "\n";
-            terminal.scrollTop = terminal.scrollHeight;
+
+        // ------------------------------------------------------------------
+        // pointer lock state machine
+        //
+        // gameWantsLock mirrors what the GAME last asked for (tracked by
+        // hooking requestPointerLock / exitPointerLock, which is how the
+        // emscripten SDL layer grabs and releases the mouse).
+        //
+        // - synthetic Escape is only forwarded when the lock disappears while
+        //   the game still wants it (i.e. the browser released it because the
+        //   user pressed Esc - that keydown gets swallowed by the browser).
+        //   game-initiated releases (menus, startup) no longer trigger it.
+        // - lock requests are retried: chrome rejects re-locks for a cooldown
+        //   period after an Esc-exit, and the game itself never retries.
+        // ------------------------------------------------------------------
+        var gameStarted = false;
+        var gameWantsLock = false;
+        var lastRealEscDown = 0;
+        var lockRetryTimer = null;
+
+        var canvasEl = document.getElementById('canvas');
+        var origRequestPointerLock = canvasEl.requestPointerLock.bind(canvasEl);
+        var origExitPointerLock = document.exitPointerLock.bind(document);
+
+        function clearLockRetry() {
+            if (lockRetryTimer) { clearTimeout(lockRetryTimer); lockRetryTimer = null; }
         }
 
-        var gameStarted = false;
-        var lastRealEscDown = 0;
+        function attemptLock() {
+            if (!gameWantsLock || document.pointerLockElement === canvasEl) return;
+            var p = null;
+            try { p = origRequestPointerLock(); } catch (e) { p = null; }
+            if (p && p.catch) {
+                p.catch(function() {
+                    // rejected: chrome cooldown after an Esc-exit, or no user
+                    // gesture yet. keep trying until the game stops wanting it.
+                    if (gameWantsLock) {
+                        clearLockRetry();
+                        lockRetryTimer = setTimeout(attemptLock, 500);
+                    }
+                });
+            }
+        }
+
+        // hook the game's own calls so we know what it wants
+        canvasEl.requestPointerLock = function() {
+            gameWantsLock = true;
+            attemptLock();
+        };
+        document.exitPointerLock = function() {
+            gameWantsLock = false;
+            clearLockRetry();
+            origExitPointerLock();
+        };
+
+        document.addEventListener('pointerlockchange', function() {
+            if (document.pointerLockElement === canvasEl) {
+                clearLockRetry();
+                return;
+            }
+            // the lock was just LOST
+            if (!gameStarted || !gameWantsLock) return; // game wanted it off (menu/startup)
+
+            // if the real Esc keydown reached the page, the game already saw it
+            if (performance.now() - lastRealEscDown < 200) return;
+
+            // browser released the lock for the user (Esc) - forward a synthetic
+            // Escape so one press does both unlock and menu, like the desktop exe
+            function fireSyntheticEsc(type) {
+                canvasEl.dispatchEvent(new KeyboardEvent(type, {
+                    key: 'Escape',
+                    code: 'Escape',
+                    keyCode: 27,
+                    which: 27,
+                    bubbles: true,
+                    cancelable: true
+                }));
+            }
+            fireSyntheticEsc('keydown');
+            setTimeout(function() { fireSyntheticEsc('keyup'); }, 40);
+            terminal.textContent += "[web] pointer released -> forwarded Escape press to game\n";
+            terminal.scrollTop = terminal.scrollHeight;
+        });
+
+        document.addEventListener('pointerlockerror', function() {
+            if (gameWantsLock) {
+                clearLockRetry();
+                lockRetryTimer = setTimeout(attemptLock, 500);
+            }
+        });
+
+        // remember real Esc presses (capture phase, before the game sees them)
+        document.addEventListener('keydown', function(e) {
+            if (e.isTrusted && e.keyCode === 27) {
+                lastRealEscDown = performance.now();
+            }
+        }, true);
 
         var iwadBuffer = null;
         var iwadName = "";
@@ -111,89 +180,44 @@
         var Module = {
             preRun: [function() {
                 gameStarted = true;
-                log("[web] file system ready. mounting files...");
+                terminal.textContent += "[web] file system ready. mounting files...\n";
                 FS.createPreloadedFile('/', 'dsda-doom.wad', './dsda-doom.bin', true, false);
 
                 if (iwadBuffer) {
                     FS.writeFile('/' + iwadName, iwadBuffer);
-                    log("[web] Successfully mounted IWAD: " + iwadName);
+                    terminal.textContent += "[web] Successfully mounted IWAD: " + iwadName + "\n";
                 }
 
                 if (pwadBuffer) {
                     FS.writeFile('/' + pwadName, pwadBuffer);
-                    log("[web] Successfully mounted PWAD: " + pwadName);
+                    terminal.textContent += "[web] Successfully mounted PWAD: " + pwadName + "\n";
                 }
 
                 if (sf2Buffer) {
                     FS.writeFile('/' + sf2Name, sf2Buffer);
-                    log("[web] SoundFont mounted successfully to: /" + sf2Name);
+                    terminal.textContent += "[web] SoundFont mounted successfully to: /" + sf2Name + "\n";
                 }
 
                 if (cfgBuffer) {
                     FS.mkdirTree('/home/web_user/.dsda-doom');
                     FS.writeFile('/home/web_user/.dsda-doom/dsda-doom.cfg', cfgBuffer);
-                    log("[web] dsda-doom.cfg configuration mapped into verified home layout.");
+                    terminal.textContent += "[web] dsda-doom.cfg configuration mapped into verified home layout.\n";
                 }
             }],
             postRun: [],
             canvas: (function() {
                 var canvas = document.getElementById('canvas');
                 canvas.addEventListener("click", function() {
-                    tryResumeAudio(); // user gesture: unlock audio
-                    if (canvas.requestPointerLock) canvas.requestPointerLock();
+                    // only re-capture when the game wants the pointer (i.e. in a
+                    // level). clicking menu screens must NOT capture the cursor,
+                    // otherwise the lock/release fight makes the menu flash.
+                    if (gameWantsLock) attemptLock();
                 });
                 return canvas;
             })(),
-            print: function(text) { log(text); },
-            printErr: function(text) { log("[err] " + text); }
+            print: function(text) { terminal.textContent += text + "\n"; terminal.scrollTop = terminal.scrollHeight; },
+            printErr: function(text) { terminal.textContent += "[err] " + text + "\n"; terminal.scrollTop = terminal.scrollHeight; }
         };
-
-        // ------------------------------------------------------------------
-        // escape-key fix:
-        // while the pointer is locked, the browser swallows the Esc keydown
-        // (it uses it to release pointer lock), so the game never sees it and
-        // you need a second press to open the menu. we listen for the lock
-        // being released and forward a synthetic Esc to the game in that
-        // case - one press now does both, like the desktop version.
-        // ------------------------------------------------------------------
-        document.addEventListener('keydown', function(e) {
-            if (e.isTrusted && e.keyCode === 27) {
-                lastRealEscDown = performance.now();
-            }
-        }, true);
-
-        document.addEventListener('pointerlockchange', function() {
-            if (!gameStarted) return;
-            if (document.pointerLockElement) return; // we just LOCKED, nothing to do
-
-            // if the real Esc keydown reached us, the game already saw it
-            if (performance.now() - lastRealEscDown < 200) return;
-
-            var canvas = document.getElementById('canvas');
-            function fireSyntheticEsc(type) {
-                canvas.dispatchEvent(new KeyboardEvent(type, {
-                    key: 'Escape',
-                    code: 'Escape',
-                    keyCode: 27,
-                    which: 27,
-                    bubbles: true,
-                    cancelable: true
-                }));
-            }
-            fireSyntheticEsc('keydown');
-            setTimeout(function() { fireSyntheticEsc('keyup'); }, 40);
-            log("[web] pointer released -> forwarded Escape press to game");
-        });
-
-        // log audio context state changes so sound problems are visible
-        setInterval(function() {
-            trackedCtxs.forEach(function(c, i) {
-                if (c && c.__lastState !== c.state) {
-                    c.__lastState = c.state;
-                    log("[web] audio context " + i + " state: " + c.state);
-                }
-            });
-        }, 500);
 
         var readLocalFile = function(elementId, isText, callback) {
             var input = document.getElementById(elementId);
@@ -217,8 +241,8 @@
             }
         };
 
-        // split the args box on whitespace, honour quotes, and strip a
-        // pasted program name like "dsda-doom.exe" if the user included one
+        // split the args box on whitespace, honour quotes, and strip a pasted
+        // program name like "dsda-doom.exe" if the user included one
         function tokenizeArgs(str) {
             var tokens = [];
             var re = /"([^"]*)"|'([^']*)'|(\S+)/g;
@@ -234,7 +258,7 @@
 
         function processAndLaunch() {
             if (window.__dsdaLoaded) {
-                log("[web] game already launched - reload the page to run again");
+                terminal.textContent += "[web] game already launched - reload the page to run again\n";
                 return;
             }
 
@@ -246,8 +270,7 @@
 
             window.__dsdaLoaded = true;
             document.getElementById('launch-btn').disabled = true;
-            tryResumeAudio();
-            log("[web] Reading local files into browser memory...");
+            terminal.textContent += "[web] Reading local files into browser memory...\n";
 
             readLocalFile('iwad-file', false, function(iBuf, iName) {
                 iwadBuffer = iBuf;
@@ -274,11 +297,7 @@
                                     configLines[i] = 'aspect_ratio_correction         1';
                                     hasAspect = true;
                                 } else if (line.startsWith('snd_midiplayer')) {
-                                    // only force fluidsynth when we actually have a soundfont;
-                                    // otherwise music would be guaranteed silence
-                                    if (sf2Name) {
-                                        configLines[i] = 'snd_midiplayer                  "fluidsynth"';
-                                    }
+                                    configLines[i] = 'snd_midiplayer                  "fluidsynth"';
                                     hasMidi = true;
                                 } else if (line.startsWith('snd_soundfont')) {
                                     configLines[i] = sf2Name ? 'snd_soundfont                   "/' + sf2Name + '"' : 'snd_soundfont                   ""';
@@ -287,7 +306,7 @@
                             }
 
                             if (!hasAspect) configLines.push('aspect_ratio_correction         1');
-                            if (!hasMidi && sf2Name) configLines.push('snd_midiplayer                  "fluidsynth"');
+                            if (!hasMidi) configLines.push('snd_midiplayer                  "fluidsynth"');
                             if (!hasSF && sf2Name) configLines.push('snd_soundfont                   "/' + sf2Name + '"');
 
                             cfgBuffer = new TextEncoder().encode(configLines.join('\n'));
@@ -301,8 +320,8 @@
                             }
                             Module.arguments = launchArgs;
 
-                            log("[web] launch args: " + launchArgs.join(' '));
-                            log("[web] Downloading engine binaries and core assets");
+                            terminal.textContent += "[web] launch args: " + launchArgs.join(' ') + "\n";
+                            terminal.textContent += "[web] Downloading engine binaries and core assets\n";
 
                             var script = document.createElement('script');
                             script.src = "dsda-doom.js";
