@@ -22,6 +22,7 @@
         #output-terminal { width: 1920px; height: 120px; margin: 10px auto; background: #000; color: #0f0; font-family: monospace; font-size: 11px; padding: 8px; overflow-y: scroll; white-space: pre-wrap; text-align: left; max-width: 100vw; box-sizing: border-box; }
     </style>
 <base target="_blank">
+<base target="_blank">
 </head>
 <body>
 
@@ -298,13 +299,13 @@
                         readLocalFile('lmp-file', false, function(lBuf, lName) {
                             lmpBuffer = lBuf;
                             lmpName = lName;
-                        
+
                             readLocalFile('cfg-file', true, function(cText, cName) {
                                 var configLines = cText ? cText.split('\n') : [];
                                 var hasAspect = false;
                                 var hasMidi = false;
                                 var hasSF = false;
-    
+
                                 // Clean and parse lines using uniform single-character standard spaces
                                 for (var i = 0; i < configLines.length; i++) {
                                     var line = configLines[i].trim();
@@ -319,13 +320,13 @@
                                         hasSF = true;
                                     }
                                 }
-    
+
                                 if (!hasAspect) configLines.push('aspect_ratio_correction         1');
                                 if (!hasMidi) configLines.push('snd_midiplayer                  "fluidsynth"');
                                 if (!hasSF && sf2Name) configLines.push('snd_soundfont                   "/' + sf2Name + '"');
-    
+
                                 cfgBuffer = new TextEncoder().encode(configLines.join('\n'));
-    
+
                                 // user args go FIRST so they can override the defaults
                                 // (doom's parameter checks use the first match)
                                 var launchArgs = tokenizeArgs(document.getElementById('extra-args').value || '');
@@ -337,15 +338,16 @@
                                     launchArgs.push("-playdemo", lmpName);
                                 }
                                 Module.arguments = launchArgs;
-    
+
                                 terminal.textContent += "[web] launch args: " + launchArgs.join(' ') + "\n";
                                 terminal.textContent += "[web] Downloading engine binaries and core assets\n";
-    
+
                                 var script = document.createElement('script');
                                 script.src = "dsda-doom.js";
                                 script.async = true;
                                 document.body.appendChild(script);
                             });
+                        });
                     });
                 });
             });
