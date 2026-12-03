@@ -31,11 +31,11 @@
 
     <div class="controls">
         <div class="control-row">
-            <label>Select IWAD *</label>
+            <label>IWAD *</label>
             <input type="file" id="iwad-file" accept=".wad">
         </div>
         <div class="control-row">
-            <label>Select PWAD (optional)</label>
+            <label>PWAD (optional)</label>
             <input type="file" id="pwad-file" accept=".wad">
         </div>
         <div class="control-row">
@@ -47,8 +47,12 @@
             <input type="file" id="sf2-file" accept=".sf2">
         </div>
         <div class="control-row">
+            <label>Lump File (Optional)</label>
+            <input type="file" id="lmp-file" accept=".lmp">
+        </div>
+        <div class="control-row">
             <label>Extra Args (optional)</label>
-            <input type="text" id="extra-args" placeholder="-nomonsters -shorttics -tas 30" spellcheck="false">
+            <input type="text" id="extra-args" placeholder="extra launch arguments" spellcheck="false">
         </div>
         <button id="launch-btn" onclick="processAndLaunch()">Launch Game</button>
     </div>
