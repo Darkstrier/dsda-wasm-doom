@@ -180,6 +180,8 @@
         var cfgBuffer = null;
         var sf2Buffer = null;
         var sf2Name = "";
+        var lmpBuffer = null;
+        var lmpName = "";
 
         var Module = {
             preRun: [function() {
@@ -206,6 +208,11 @@
                     FS.mkdirTree('/home/web_user/.dsda-doom');
                     FS.writeFile('/home/web_user/.dsda-doom/dsda-doom.cfg', cfgBuffer);
                     terminal.textContent += "[web] dsda-doom.cfg configuration mapped into verified home layout.\n";
+                }
+
+                if (lmpBuffer) {
+                    FS.writeFile('/' + lmpName, lmpBuffer);
+                    terminal.textContent += "[web] Successfully mounted lump: " + lmpName + "\n";
                 }
             }],
             postRun: [],
@@ -288,50 +295,57 @@
                         sf2Buffer = sBuf;
                         sf2Name = sName;
 
-                        readLocalFile('cfg-file', true, function(cText, cName) {
-                            var configLines = cText ? cText.split('\n') : [];
-                            var hasAspect = false;
-                            var hasMidi = false;
-                            var hasSF = false;
-
-                            // Clean and parse lines using uniform single-character standard spaces
-                            for (var i = 0; i < configLines.length; i++) {
-                                var line = configLines[i].trim();
-                                if (line.startsWith('aspect_ratio_correction')) {
-                                    configLines[i] = 'aspect_ratio_correction         1';
-                                    hasAspect = true;
-                                } else if (line.startsWith('snd_midiplayer')) {
-                                    configLines[i] = 'snd_midiplayer                  "fluidsynth"';
-                                    hasMidi = true;
-                                } else if (line.startsWith('snd_soundfont')) {
-                                    configLines[i] = sf2Name ? 'snd_soundfont                   "/' + sf2Name + '"' : 'snd_soundfont                   ""';
-                                    hasSF = true;
+                        readLocalFile('lmp-file', false, function(lBuf, lName) {
+                            lmpBuffer = lBuf;
+                            lmpName = lName;
+                        
+                            readLocalFile('cfg-file', true, function(cText, cName) {
+                                var configLines = cText ? cText.split('\n') : [];
+                                var hasAspect = false;
+                                var hasMidi = false;
+                                var hasSF = false;
+    
+                                // Clean and parse lines using uniform single-character standard spaces
+                                for (var i = 0; i < configLines.length; i++) {
+                                    var line = configLines[i].trim();
+                                    if (line.startsWith('aspect_ratio_correction')) {
+                                        configLines[i] = 'aspect_ratio_correction         1';
+                                        hasAspect = true;
+                                    } else if (line.startsWith('snd_midiplayer')) {
+                                        configLines[i] = 'snd_midiplayer                  "fluidsynth"';
+                                        hasMidi = true;
+                                    } else if (line.startsWith('snd_soundfont')) {
+                                        configLines[i] = sf2Name ? 'snd_soundfont                   "/' + sf2Name + '"' : 'snd_soundfont                   ""';
+                                        hasSF = true;
+                                    }
                                 }
-                            }
-
-                            if (!hasAspect) configLines.push('aspect_ratio_correction         1');
-                            if (!hasMidi) configLines.push('snd_midiplayer                  "fluidsynth"');
-                            if (!hasSF && sf2Name) configLines.push('snd_soundfont                   "/' + sf2Name + '"');
-
-                            cfgBuffer = new TextEncoder().encode(configLines.join('\n'));
-
-                            // user args go FIRST so they can override the defaults
-                            // (doom's parameter checks use the first match)
-                            var launchArgs = tokenizeArgs(document.getElementById('extra-args').value || '');
-                            launchArgs = launchArgs.concat(["-iwad", iwadName, "-width", "1920", "-height", "1080", "-window"]);
-                            if (pwadName) {
-                                launchArgs.push("-file", pwadName);
-                            }
-                            Module.arguments = launchArgs;
-
-                            terminal.textContent += "[web] launch args: " + launchArgs.join(' ') + "\n";
-                            terminal.textContent += "[web] Downloading engine binaries and core assets\n";
-
-                            var script = document.createElement('script');
-                            script.src = "dsda-doom.js";
-                            script.async = true;
-                            document.body.appendChild(script);
-                        });
+    
+                                if (!hasAspect) configLines.push('aspect_ratio_correction         1');
+                                if (!hasMidi) configLines.push('snd_midiplayer                  "fluidsynth"');
+                                if (!hasSF && sf2Name) configLines.push('snd_soundfont                   "/' + sf2Name + '"');
+    
+                                cfgBuffer = new TextEncoder().encode(configLines.join('\n'));
+    
+                                // user args go FIRST so they can override the defaults
+                                // (doom's parameter checks use the first match)
+                                var launchArgs = tokenizeArgs(document.getElementById('extra-args').value || '');
+                                launchArgs = launchArgs.concat(["-iwad", iwadName, "-width", "1920", "-height", "1080", "-window"]);
+                                if (pwadName) {
+                                    launchArgs.push("-file", pwadName);
+                                }
+                                if (lmpName) {
+                                    launchArgs.push("-playdemo", lmpName, "-build");
+                                }
+                                Module.arguments = launchArgs;
+    
+                                terminal.textContent += "[web] launch args: " + launchArgs.join(' ') + "\n";
+                                terminal.textContent += "[web] Downloading engine binaries and core assets\n";
+    
+                                var script = document.createElement('script');
+                                script.src = "dsda-doom.js";
+                                script.async = true;
+                                document.body.appendChild(script);
+                            });
                     });
                 });
             });
